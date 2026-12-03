@@ -268,9 +268,12 @@ test("[ssr] consentimento e Meta Pixel operam com segurança sem window/document
   }
 });
 
-test("[consentimento] versão anterior (1.0.0) é invalidada para exigir renovação", () => {
+test("[consentimento] versões anteriores (1.0.0 e 2.0.0) são invalidadas para exigir renovação", () => {
   const env = setupMockBrowser();
   try {
+    assert.equal(CONSENT_VERSION, "2.1.0");
+
+    // Versão 1.0.0 legada
     env.storage.set(
       CONSENT_STORAGE_KEY,
       JSON.stringify({
@@ -279,8 +282,19 @@ test("[consentimento] versão anterior (1.0.0) é invalidada para exigir renova�
         updatedAt: "2026-11-01T12:00:00.000Z",
       })
     );
+    assert.equal(getCookieConsent(), null);
+    assert.equal(hasAdvertisingConsent(), false);
 
-    assert.equal(CONSENT_VERSION, "2.0.0");
+    // Versão 2.0.0 anterior
+    env.storage.set(
+      CONSENT_STORAGE_KEY,
+      JSON.stringify({
+        status: "accepted",
+        preferences: { necessary: true, analytics: true, advertising: true },
+        version: "2.0.0",
+        updatedAt: "2026-12-03T12:00:00.000Z",
+      })
+    );
     assert.equal(getCookieConsent(), null);
     assert.equal(hasAdvertisingConsent(), false);
     assert.equal(syncMetaPixelConsent(getCookieConsent()), false);
@@ -541,35 +555,108 @@ test("[revogação fail-closed] consentimento antigo ainda legível não autoriz
   }
 });
 
-test("[revogação fail-closed] renovação explícita e válida limpa marcadores e reativa publicidade com segurança", () => {
+test("[revogação definitiva 07.2.3] falha total de persistência + recarregamento com escrita restaurada e aceite antigo legível mantém Pixel bloqueado até novo aceite explícito", () => {
   const env = setupMockBrowser();
   try {
-    // Aceite inicial -> revogação com falha de escrita -> recarregamento bloqueado
-    setCookieConsent("accepted");
+    // 1. Registrar consentimento publicitário válido
+    const initialAccept = setCookieConsent("accepted");
+    assert.ok(initialAccept && initialAccept.persisted);
+    assert.equal(initialAccept.record.preferences.advertising, true);
+    assert.equal(syncMetaPixelConsent(initialAccept.record), true);
+    assert.equal(trackMetaPageView("/"), true);
+
+    // 2. Simular falha de escrita e remoção no localStorage, falha em sessionStorage e impossibilidade de gravar cookies
     env.controls.failLocalStorageSetItem = true;
     env.controls.failLocalStorageRemoveItem = true;
-    setCookieConsent("rejected");
-    env.simulateReload();
-    assert.equal(getCookieConsent(), null);
-    assert.equal(syncMetaPixelConsent(getCookieConsent()), false);
+    env.controls.failSessionStorage = true;
+    env.controls.failCookies = true;
 
-    // Armazenamento volta a funcionar -> visitante realiza renovação explícita válida
+    // 3. Solicitar revogação
+    const revoked = setCookieConsent("rejected");
+    assert.ok(revoked);
+    assert.equal(revoked.persisted, false);
+    assert.equal(revoked.revocationPersisted, false);
+    assert.equal(revoked.record.preferences.advertising, false);
+
+    // 4. Confirmar bloqueio imediato do Pixel
+    assert.equal(syncMetaPixelConsent(revoked.record), false);
+    const queueBeforeReload = env.mockWindow.fbq?.queue ?? [];
+    assert.deepEqual(queueBeforeReload[queueBeforeReload.length - 1], ["consent", "revoke"]);
+    const countAfterRevoke = queueBeforeReload.length;
+    assert.equal(trackMetaPageView("/politica-de-privacidade"), false);
+    assert.equal(trackMetaLead("mei_360"), false);
+    assert.equal(trackMetaLead("fale_conosco"), false);
+    assert.equal(trackWhatsAppClick("floating_button"), false);
+    assert.equal(queueBeforeReload.length, countAfterRevoke);
+
+    // 5. Simular recarregamento, eliminando exclusivamente o estado em memória
+    env.simulateReload();
+
+    // 6. Restaurar a capacidade de escrita antes da primeira leitura do consentimento
     env.controls.failLocalStorageSetItem = false;
     env.controls.failLocalStorageRemoveItem = false;
+    env.controls.failSessionStorage = false;
+    env.controls.failCookies = false;
+
+    // 7. Manter e confirmar que o aceite antigo segue legível no armazenamento
+    const rawStored = env.storage.get(CONSENT_STORAGE_KEY);
+    assert.ok(rawStored);
+    assert.equal(JSON.parse(rawStored).preferences.advertising, true);
+
+    // 8. Confirmar que PageView, Lead e WhatsAppClick continuam bloqueados (sem reativação automática)
+    assert.equal(getCookieConsent(), null);
+    assert.equal(hasAdvertisingConsent(), false);
+    assert.equal(syncMetaPixelConsent(getCookieConsent()), false);
+    assert.equal(env.scripts.length, 0);
+    assert.equal(env.mockWindow.fbq, undefined);
+    assert.equal(trackMetaPageView("/"), false);
+    assert.equal(trackMetaLead("mei_360"), false);
+    assert.equal(trackMetaLead("fale_conosco"), false);
+    assert.equal(trackWhatsAppClick("floating_button"), false);
+
+    // 9. Confirmar que somente um novo aceite explícito autoriza a publicidade
+    const freshAccept = setCookieConsent({ analytics: false, advertising: true });
+    assert.ok(freshAccept && freshAccept.persisted);
+    assert.equal(freshAccept.record.preferences.advertising, true);
+    assert.equal(syncMetaPixelConsent(freshAccept.record), true);
+    assert.equal(env.scripts.length, 1);
+    assert.equal(trackMetaPageView("/"), true);
+    assert.equal(trackMetaLead("mei_360"), true);
+    assert.equal(trackWhatsAppClick("floating_button"), true);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test("[revogação fail-closed] recusa válida persiste entre recarregamentos e renovação explícita reativa na sessão ativa", () => {
+  const env = setupMockBrowser();
+  try {
+    // Recusa explícita com storage saudável persiste após recarregamento (sem reabrir banner e sem carregar Pixel)
+    const rejected = setCookieConsent("rejected");
+    assert.ok(rejected && rejected.persisted);
+    env.simulateReload();
+    const reloadedReject = getCookieConsent();
+    assert.ok(reloadedReject);
+    assert.equal(reloadedReject.status, "rejected");
+    assert.equal(reloadedReject.preferences.advertising, false);
+    assert.equal(syncMetaPixelConsent(reloadedReject), false);
+    assert.equal(env.scripts.length, 0);
+
+    // Renovação explícita limpa marcadores e autoriza publicidade na sessão ativa
     const renewed = setCookieConsent({ analytics: false, advertising: true });
-    assert.ok(renewed);
-    assert.equal(renewed.persisted, true);
+    assert.ok(renewed && renewed.persisted);
     assert.equal(renewed.record.preferences.advertising, true);
     assert.equal(env.cookieJar.has(CONSENT_REVOKED_COOKIE_NAME), false);
     assert.equal(env.sessionMap.has(CONSENT_REVOKED_STORAGE_KEY), false);
-
-    // Após novo recarregamento, a renovação explícita permanece válida e autoriza o Pixel
-    env.simulateReload();
-    const reloaded = getCookieConsent();
-    assert.ok(reloaded);
-    assert.equal(reloaded.preferences.advertising, true);
-    assert.equal(syncMetaPixelConsent(reloaded), true);
+    assert.equal(syncMetaPixelConsent(renewed.record), true);
     assert.equal(trackMetaPageView("/"), true);
+
+    // Novo recarregamento não confia automaticamente no aceite antigo em localStorage (modelo conservador)
+    env.simulateReload();
+    assert.equal(getCookieConsent(), null);
+    assert.equal(hasAdvertisingConsent(), false);
+    assert.equal(syncMetaPixelConsent(getCookieConsent()), false);
+    assert.equal(env.scripts.length, 0);
   } finally {
     env.cleanup();
   }

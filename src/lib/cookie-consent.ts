@@ -38,12 +38,14 @@ export type CookieConsentInput =
 export const CONSENT_STORAGE_KEY = "ad_cookie_consent";
 export const CONSENT_REVOKED_STORAGE_KEY = "ad_cookie_consent_revoked";
 export const CONSENT_REVOKED_COOKIE_NAME = "ad_cookie_consent_revoked";
-export const CONSENT_VERSION = "2.0.0";
+export const CONSENT_VERSION = "2.1.0";
 export const OPEN_PREFERENCES_EVENT = "ad_open_cookie_preferences";
 export const CONSENT_CHANGED_EVENT = "ad_cookie_consent_changed";
 
-// Estado efetivo da sessão atual — usado em conjunto com remoção de storage,
-// marcador de revogação e verificação fail-closed de escrita em recarregamentos.
+// Estado efetivo da sessão atual do documento.
+// Modelo conservador: consentimento publicitário (advertising: true) só é válido
+// mediante autorização explícita na sessão ativa e nunca é reativado automaticamente
+// a partir de registro antigo em localStorage após recarregamento.
 let inMemoryEffectiveConsent: CookieConsentRecord | null = null;
 
 function isValidPreferences(value: unknown): value is CookieConsentPreferences {
@@ -136,21 +138,6 @@ function tryRemoveStoredConsent(): boolean {
   }
 }
 
-/**
- * Verifica se o localStorage aceita escrita na chave de consentimento (sem consumir cota extra).
- * Caso não aceite, não é possível garantir a persistência de uma revogação futura e qualquer
- * aceite publicitário antigo deve ser tratado como não confiável (fail-closed).
- */
-function canPersistConsentValue(rawValue: string): boolean {
-  if (typeof window === "undefined") return false;
-  try {
-    window.localStorage.setItem(CONSENT_STORAGE_KEY, rawValue);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 function dispatchConsentChanged(record: CookieConsentRecord): void {
   if (typeof window === "undefined") return;
   try {
@@ -164,11 +151,15 @@ function dispatchConsentChanged(record: CookieConsentRecord): void {
 
 /**
  * Lê de forma segura a preferência efetiva de cookies.
- * Fail-closed:
- * - Retorna null em SSR ou se a versão salva for anterior à CONSENT_VERSION.
- * - Se houver marcador de revogação (cookie/sessionStorage), invalida qualquer aceite antigo.
- * - Se o registro salvo conceder publicidade, valida se o localStorage permanece gravável;
- *   caso contrário, trata o aceite antigo como não confiável e exige nova autorização explícita.
+ * Modelo conservador (fail-closed):
+ * - Retorna null em SSR ou se a versão salva for anterior à CONSENT_VERSION (2.1.0).
+ * - Na sessão ativa do documento, retorna o estado efetivo explicitamente confirmado/revogado.
+ * - Após recarregamento (memória limpa):
+ *   - Se houver marcador de revogação (cookie/sessionStorage), retorna null.
+ *   - Nunca confia em registro persistido com `advertising: true` para reativar publicidade
+ *     automaticamente (pois falhas totais de escrita durante uma revogação tornam o registro
+ *     antigo indistinguível de um aceite válido). Exige nova autorização explícita.
+ *   - Recusas (`advertising: false`) válidas na versão atual permanecem respeitadas.
  */
 export function getCookieConsent(): CookieConsentRecord | null {
   if (typeof window === "undefined") {
@@ -180,7 +171,6 @@ export function getCookieConsent(): CookieConsentRecord | null {
   }
 
   if (hasPersistedRevocationMarker()) {
-    tryRemoveStoredConsent();
     return null;
   }
 
@@ -198,7 +188,7 @@ export function getCookieConsent(): CookieConsentRecord | null {
       typeof parsed.updatedAt === "string"
     ) {
       const record = parsed as unknown as CookieConsentRecord;
-      if (record.preferences.advertising && !canPersistConsentValue(raw)) {
+      if (record.preferences.advertising) {
         return null;
       }
       return record;
