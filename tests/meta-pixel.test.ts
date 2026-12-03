@@ -4,11 +4,15 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   CONSENT_CHANGED_EVENT,
+  CONSENT_REVOKED_COOKIE_NAME,
+  CONSENT_REVOKED_STORAGE_KEY,
   CONSENT_STORAGE_KEY,
   CONSENT_VERSION,
   getCookieConsent,
   hasAdvertisingConsent,
   hasAnalyticsConsent,
+  resetCookieConsentStateForTests,
+  resolveConsentSaveOutcome,
   setCookieConsent,
 } from "../src/lib/cookie-consent.ts";
 import {
@@ -35,10 +39,26 @@ interface MockParentNode {
   appendChild: (el: MockScriptElement) => void;
 }
 
+interface MockBrowserControls {
+  failLocalStorageSetItem: boolean;
+  failLocalStorageRemoveItem: boolean;
+  failSessionStorage: boolean;
+  failCookies: boolean;
+}
+
 function setupMockBrowser() {
   const storage = new Map<string, string>();
+  const sessionMap = new Map<string, string>();
+  const cookieJar = new Map<string, string>();
   const dispatchedEvents: Array<{ type: string; detail: unknown }> = [];
   const scripts: MockScriptElement[] = [];
+
+  const controls: MockBrowserControls = {
+    failLocalStorageSetItem: false,
+    failLocalStorageRemoveItem: false,
+    failSessionStorage: false,
+    failCookies: false,
+  };
 
   const head: MockParentNode = {
     children: scripts,
@@ -53,19 +73,45 @@ function setupMockBrowser() {
   };
 
   const mockWindow = {
-    location: { pathname: "/", search: "" },
+    location: { pathname: "/", search: "", protocol: "https:" },
     localStorage: {
       getItem(key: string) {
         return storage.has(key) ? storage.get(key)! : null;
       },
       setItem(key: string, value: string) {
+        if (controls.failLocalStorageSetItem) {
+          throw new Error("QuotaExceededError: localStorage.setItem failed");
+        }
         storage.set(key, value);
       },
       removeItem(key: string) {
+        if (controls.failLocalStorageRemoveItem) {
+          throw new Error("SecurityError: localStorage.removeItem failed");
+        }
         storage.delete(key);
       },
       clear() {
         storage.clear();
+      },
+    },
+    sessionStorage: {
+      getItem(key: string) {
+        if (controls.failSessionStorage) {
+          throw new Error("SecurityError: sessionStorage unavailable");
+        }
+        return sessionMap.has(key) ? sessionMap.get(key)! : null;
+      },
+      setItem(key: string, value: string) {
+        if (controls.failSessionStorage) {
+          throw new Error("SecurityError: sessionStorage unavailable");
+        }
+        sessionMap.set(key, value);
+      },
+      removeItem(key: string) {
+        if (controls.failSessionStorage) {
+          throw new Error("SecurityError: sessionStorage unavailable");
+        }
+        sessionMap.delete(key);
       },
     },
     dispatchEvent(event: { type: string; detail?: unknown }) {
@@ -76,6 +122,27 @@ function setupMockBrowser() {
 
   const mockDocument = {
     head,
+    get cookie() {
+      if (controls.failCookies) return "";
+      return Array.from(cookieJar.entries())
+        .map(([k, v]) => `${k}=${v}`)
+        .join("; ");
+    },
+    set cookie(raw: string) {
+      if (controls.failCookies) return;
+      const parts = raw.split(";").map((p) => p.trim());
+      const [nameVal, ...attrs] = parts;
+      const eqIdx = nameVal.indexOf("=");
+      if (eqIdx === -1) return;
+      const name = nameVal.slice(0, eqIdx).trim();
+      const val = nameVal.slice(eqIdx + 1).trim();
+      const isExpired = attrs.some((a) => a.toLowerCase() === "max-age=0");
+      if (isExpired) {
+        cookieJar.delete(name);
+      } else {
+        cookieJar.set(name, val);
+      }
+    },
     getElementById(id: string) {
       return scripts.find((s) => s.id === id) ?? null;
     },
@@ -117,14 +184,31 @@ function setupMockBrowser() {
     });
   }
 
+  resetCookieConsentStateForTests();
   resetMetaPixelStateForTests();
 
   return {
     storage,
+    sessionMap,
+    cookieJar,
     scripts,
     dispatchedEvents,
     mockWindow,
+    controls,
+    /**
+     * Simula um recarregamento completo da página: zera memória JS, DOM e window.fbq,
+     * preservando apenas o estado de armazenamento do navegador (localStorage/cookies/sessionStorage).
+     */
+    simulateReload() {
+      resetCookieConsentStateForTests();
+      resetMetaPixelStateForTests();
+      scripts.length = 0;
+      dispatchedEvents.length = 0;
+      delete mockWindow.fbq;
+      delete mockWindow._fbq;
+    },
     cleanup() {
+      resetCookieConsentStateForTests();
       resetMetaPixelStateForTests();
       Object.defineProperty(globalThis, "window", {
         value: originalWindow,
@@ -160,6 +244,7 @@ test("[ssr] consentimento e Meta Pixel operam com segurança sem window/document
   });
 
   try {
+    resetCookieConsentStateForTests();
     resetMetaPixelStateForTests();
     assert.equal(getCookieConsent(), null);
     assert.equal(setCookieConsent("accepted"), null);
@@ -209,7 +294,6 @@ test("[consentimento] versão anterior (1.0.0) é invalidada para exigir renova�
 test("[pixel] nenhum script ou evento é disparado antes do consentimento ou após recusa", () => {
   const env = setupMockBrowser();
   try {
-    // Antes do consentimento
     assert.equal(syncMetaPixelConsent(getCookieConsent()), false);
     assert.equal(trackMetaPageView("/"), false);
     assert.equal(trackMetaLead("mei_360"), false);
@@ -218,13 +302,13 @@ test("[pixel] nenhum script ou evento é disparado antes do consentimento ou ap�
     assert.equal(env.scripts.length, 0);
     assert.equal(env.mockWindow.fbq, undefined);
 
-    // Após recusa explícita
     const rejected = setCookieConsent("rejected");
     assert.ok(rejected);
-    assert.equal(rejected.status, "rejected");
-    assert.equal(rejected.preferences.analytics, false);
-    assert.equal(rejected.preferences.advertising, false);
-    assert.equal(syncMetaPixelConsent(rejected), false);
+    assert.equal(rejected.persisted, true);
+    assert.equal(rejected.record.status, "rejected");
+    assert.equal(rejected.record.preferences.analytics, false);
+    assert.equal(rejected.record.preferences.advertising, false);
+    assert.equal(syncMetaPixelConsent(rejected.record), false);
     assert.equal(trackMetaPageView("/"), false);
     assert.equal(trackMetaLead("mei_360"), false);
     assert.equal(trackWhatsAppClick("header_desktop"), false);
@@ -238,23 +322,23 @@ test("[pixel] nenhum script ou evento é disparado antes do consentimento ou ap�
 test("[consentimento] escolha granular mantém publicidade independente de análise", () => {
   const env = setupMockBrowser();
   try {
-    // Somente análise aceita; publicidade recusada
     const analyticsOnly = setCookieConsent({ analytics: true, advertising: false });
     assert.ok(analyticsOnly);
-    assert.equal(analyticsOnly.status, "custom");
-    assert.equal(hasAnalyticsConsent(analyticsOnly), true);
-    assert.equal(hasAdvertisingConsent(analyticsOnly), false);
-    assert.equal(syncMetaPixelConsent(analyticsOnly), false);
+    assert.equal(analyticsOnly.persisted, true);
+    assert.equal(analyticsOnly.record.status, "custom");
+    assert.equal(hasAnalyticsConsent(analyticsOnly.record), true);
+    assert.equal(hasAdvertisingConsent(analyticsOnly.record), false);
+    assert.equal(syncMetaPixelConsent(analyticsOnly.record), false);
     assert.equal(env.scripts.length, 0);
     assert.equal(env.mockWindow.fbq, undefined);
 
-    // Somente publicidade aceita; análise recusada
     const adsOnly = setCookieConsent({ analytics: false, advertising: true });
     assert.ok(adsOnly);
-    assert.equal(adsOnly.status, "custom");
-    assert.equal(hasAnalyticsConsent(adsOnly), false);
-    assert.equal(hasAdvertisingConsent(adsOnly), true);
-    assert.equal(syncMetaPixelConsent(adsOnly), true);
+    assert.equal(adsOnly.persisted, true);
+    assert.equal(adsOnly.record.status, "custom");
+    assert.equal(hasAnalyticsConsent(adsOnly.record), false);
+    assert.equal(hasAdvertisingConsent(adsOnly.record), true);
+    assert.equal(syncMetaPixelConsent(adsOnly.record), true);
     assert.equal(env.scripts.length, 1);
     assert.equal(env.scripts[0].id, META_PIXEL_SCRIPT_ID);
     assert.equal(env.scripts[0].src, META_PIXEL_SCRIPT_SRC);
@@ -272,23 +356,21 @@ test("[pixel] aceite inicializa sem correspondência avançada e evita PageView 
   const env = setupMockBrowser();
   try {
     const accepted = setCookieConsent("accepted");
-    assert.equal(syncMetaPixelConsent(accepted), true);
+    assert.ok(accepted);
+    assert.equal(accepted.persisted, true);
+    assert.equal(syncMetaPixelConsent(accepted.record), true);
 
     assert.equal(env.scripts.length, 1);
     const queue = env.mockWindow.fbq?.queue ?? [];
 
-    // Verifica autoConfig desativado, consent grant e init sem dados pessoais
     assert.deepEqual(queue[0], ["set", "autoConfig", false, META_PIXEL_ID]);
     assert.deepEqual(queue[1], ["consent", "grant"]);
     assert.deepEqual(queue[2], ["init", META_PIXEL_ID]);
     assert.equal(queue[2].length, 2);
 
-    // Primeiro PageView na home dispara
     assert.equal(trackMetaPageView("/"), true);
-    // Segundo PageView na mesma visualização é deduplicado
     assert.equal(trackMetaPageView("/"), false);
 
-    // Navegação para outra rota dispara uma única vez
     assert.equal(trackMetaPageView("/politica-de-privacidade"), true);
     assert.equal(trackMetaPageView("/politica-de-privacidade"), false);
 
@@ -303,16 +385,16 @@ test("[pixel] revogação interrompe imediatamente eventos futuros", () => {
   const env = setupMockBrowser();
   try {
     const accepted = setCookieConsent("accepted");
-    assert.equal(syncMetaPixelConsent(accepted), true);
+    assert.ok(accepted);
+    assert.equal(syncMetaPixelConsent(accepted.record), true);
     assert.equal(trackMetaPageView("/"), true);
 
-    // Revogação do consentimento de publicidade
     const revoked = setCookieConsent({ analytics: true, advertising: false });
-    assert.equal(syncMetaPixelConsent(revoked), false);
+    assert.ok(revoked);
+    assert.equal(syncMetaPixelConsent(revoked.record), false);
 
     const queue = env.mockWindow.fbq?.queue ?? [];
-    const lastCallAfterRevoke = queue[queue.length - 1];
-    assert.deepEqual(lastCallAfterRevoke, ["consent", "revoke"]);
+    assert.deepEqual(queue[queue.length - 1], ["consent", "revoke"]);
 
     const countBefore = queue.length;
     assert.equal(trackMetaPageView("/politica-de-privacidade"), false);
@@ -325,13 +407,229 @@ test("[pixel] revogação interrompe imediatamente eventos futuros", () => {
   }
 });
 
+test("[revogação fail-closed] revogação com localStorage.setItem lançando exceção bloqueia imediatamente PageView, Lead e WhatsAppClick", () => {
+  const env = setupMockBrowser();
+  try {
+    // 1. Aceite prévio válido e Pixel inicializado
+    const accepted = setCookieConsent("accepted");
+    assert.ok(accepted && accepted.persisted);
+    assert.equal(syncMetaPixelConsent(accepted.record), true);
+    assert.equal(trackMetaPageView("/"), true);
+
+    const eventsCountBefore = env.dispatchedEvents.length;
+
+    // 2. localStorage.setItem passa a lançar exceção (e mesmo com removeItem falhando, aceite antigo continua legível!)
+    env.controls.failLocalStorageSetItem = true;
+    env.controls.failLocalStorageRemoveItem = true;
+
+    const revoked = setCookieConsent("rejected");
+    assert.ok(revoked);
+    assert.equal(revoked.persisted, false);
+    assert.equal(revoked.record.preferences.advertising, false);
+
+    // 3. CONSENT_CHANGED_EVENT foi emitido obrigatoriamente com estado fail-closed
+    assert.equal(env.dispatchedEvents.length, eventsCountBefore + 1);
+    const lastEvent = env.dispatchedEvents[env.dispatchedEvents.length - 1];
+    assert.equal(lastEvent.type, CONSENT_CHANGED_EVENT);
+    assert.equal(hasAdvertisingConsent(lastEvent.detail as never), false);
+
+    // 4. Sincronização revoga no Pixel e bloqueia imediatamente PageView, Lead e WhatsAppClick
+    assert.equal(syncMetaPixelConsent(revoked.record), false);
+    const queue = env.mockWindow.fbq?.queue ?? [];
+    assert.deepEqual(queue[queue.length - 1], ["consent", "revoke"]);
+
+    const queueCountAfterRevoke = queue.length;
+    assert.equal(trackMetaPageView("/politica-de-privacidade"), false);
+    assert.equal(trackMetaLead("mei_360"), false);
+    assert.equal(trackMetaLead("fale_conosco"), false);
+    assert.equal(trackWhatsAppClick("floating_button"), false);
+    assert.equal(queue.length, queueCountAfterRevoke);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test("[revogação fail-closed] recusa inicial com falha de persistência emite evento e impede carregamento do Pixel", () => {
+  const env = setupMockBrowser();
+  try {
+    env.controls.failLocalStorageSetItem = true;
+
+    const rejected = setCookieConsent("rejected");
+    assert.ok(rejected);
+    assert.equal(rejected.persisted, false);
+    assert.equal(rejected.record.preferences.advertising, false);
+    assert.equal(
+      env.dispatchedEvents.some((ev) => ev.type === CONSENT_CHANGED_EVENT),
+      true
+    );
+
+    assert.equal(syncMetaPixelConsent(rejected.record), false);
+    assert.equal(env.scripts.length, 0);
+    assert.equal(env.mockWindow.fbq, undefined);
+    assert.equal(trackMetaPageView("/"), false);
+    assert.equal(trackMetaLead("mei_360"), false);
+    assert.equal(trackWhatsAppClick("header_desktop"), false);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test("[revogação fail-closed] consentimento antigo ainda legível não autoriza Pixel após recarregamento (via remoção, cookie/session ou storage somente leitura)", () => {
+  const env = setupMockBrowser();
+  try {
+    // Cenário A: setItem falha, removeItem consegue apagar o aceite antigo
+    const acceptedA = setCookieConsent("accepted");
+    assert.ok(acceptedA && acceptedA.persisted);
+    env.controls.failLocalStorageSetItem = true;
+    const revokedA = setCookieConsent("rejected");
+    assert.ok(revokedA && !revokedA.persisted);
+    assert.equal(env.storage.has(CONSENT_STORAGE_KEY), false);
+
+    env.controls.failLocalStorageSetItem = false;
+    env.simulateReload();
+    assert.equal(getCookieConsent(), null);
+    assert.equal(syncMetaPixelConsent(getCookieConsent()), false);
+    assert.equal(env.scripts.length, 0);
+
+    // Cenário B: setItem e removeItem falham (aceite antigo permanece legível!), mas cookie/sessionStorage grava marcador de revogação
+    const acceptedB = setCookieConsent("accepted");
+    assert.ok(acceptedB && acceptedB.persisted);
+    env.controls.failLocalStorageSetItem = true;
+    env.controls.failLocalStorageRemoveItem = true;
+    const revokedB = setCookieConsent("rejected");
+    assert.ok(revokedB && !revokedB.persisted && revokedB.revocationPersisted);
+    assert.equal(env.storage.has(CONSENT_STORAGE_KEY), true); // aceite antigo ainda está no localStorage!
+    assert.equal(env.cookieJar.get(CONSENT_REVOKED_COOKIE_NAME), "1");
+    assert.equal(env.sessionMap.get(CONSENT_REVOKED_STORAGE_KEY), "1");
+
+    // Mesmo se o localStorage voltar a ficar gravável no recarregamento, o marcador de revogação impede reaproveitar o aceite antigo
+    env.controls.failLocalStorageSetItem = false;
+    env.controls.failLocalStorageRemoveItem = false;
+    env.simulateReload();
+    assert.equal(getCookieConsent(), null);
+    assert.equal(hasAdvertisingConsent(), false);
+    assert.equal(syncMetaPixelConsent(getCookieConsent()), false);
+    assert.equal(env.scripts.length, 0);
+    assert.equal(env.mockWindow.fbq, undefined);
+
+    // Cenário C (pior caso extremo): TUDO falha na escrita (localStorage.setItem, removeItem, cookie e sessionStorage),
+    // enquanto localStorage.getItem continua retornando o aceite antigo após recarregamento!
+    const acceptedC = setCookieConsent("accepted");
+    assert.ok(acceptedC && acceptedC.persisted);
+    env.controls.failLocalStorageSetItem = true;
+    env.controls.failLocalStorageRemoveItem = true;
+    env.controls.failCookies = true;
+    env.controls.failSessionStorage = true;
+
+    const revokedC = setCookieConsent("rejected");
+    assert.ok(revokedC && !revokedC.persisted && !revokedC.revocationPersisted);
+    assert.equal(env.storage.has(CONSENT_STORAGE_KEY), true); // aceite antigo ainda legível
+
+    // Recarregamento completo (estado em memória zerado!)
+    env.simulateReload();
+    // Como a persistência de revogação não pode ser garantida, o aceite antigo é tratado como não confiável (null)
+    assert.equal(getCookieConsent(), null);
+    assert.equal(hasAdvertisingConsent(), false);
+    assert.equal(syncMetaPixelConsent(getCookieConsent()), false);
+    assert.equal(env.scripts.length, 0);
+    assert.equal(env.mockWindow.fbq, undefined);
+    assert.equal(trackMetaPageView("/"), false);
+    assert.equal(trackMetaLead("mei_360"), false);
+    assert.equal(trackWhatsAppClick("floating_button"), false);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test("[revogação fail-closed] renovação explícita e válida limpa marcadores e reativa publicidade com segurança", () => {
+  const env = setupMockBrowser();
+  try {
+    // Aceite inicial -> revogação com falha de escrita -> recarregamento bloqueado
+    setCookieConsent("accepted");
+    env.controls.failLocalStorageSetItem = true;
+    env.controls.failLocalStorageRemoveItem = true;
+    setCookieConsent("rejected");
+    env.simulateReload();
+    assert.equal(getCookieConsent(), null);
+    assert.equal(syncMetaPixelConsent(getCookieConsent()), false);
+
+    // Armazenamento volta a funcionar -> visitante realiza renovação explícita válida
+    env.controls.failLocalStorageSetItem = false;
+    env.controls.failLocalStorageRemoveItem = false;
+    const renewed = setCookieConsent({ analytics: false, advertising: true });
+    assert.ok(renewed);
+    assert.equal(renewed.persisted, true);
+    assert.equal(renewed.record.preferences.advertising, true);
+    assert.equal(env.cookieJar.has(CONSENT_REVOKED_COOKIE_NAME), false);
+    assert.equal(env.sessionMap.has(CONSENT_REVOKED_STORAGE_KEY), false);
+
+    // Após novo recarregamento, a renovação explícita permanece válida e autoriza o Pixel
+    env.simulateReload();
+    const reloaded = getCookieConsent();
+    assert.ok(reloaded);
+    assert.equal(reloaded.preferences.advertising, true);
+    assert.equal(syncMetaPixelConsent(reloaded), true);
+    assert.equal(trackMetaPageView("/"), true);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test("[ui] falha de armazenamento não exibe confirmação falsa e mantém banner com aviso claro", () => {
+  const env = setupMockBrowser();
+  try {
+    env.controls.failLocalStorageSetItem = true;
+
+    // Tentativa de revogação/recusa com falha de armazenamento
+    const failedReject = setCookieConsent("rejected");
+    const rejectOutcome = resolveConsentSaveOutcome(failedReject, false);
+    assert.equal(rejectOutcome.shouldCloseBanner, false);
+    assert.equal(rejectOutcome.displayedStatus, null);
+    assert.equal(rejectOutcome.advertisingEnabled, false);
+    assert.ok(rejectOutcome.storageErrorMessage);
+    assert.match(rejectOutcome.storageErrorMessage!, /Não foi possível salvar/i);
+
+    // Tentativa de aceite com falha de armazenamento (fail-closed, sem falso "Opcionais Ativos")
+    const failedAccept = setCookieConsent("accepted");
+    assert.ok(failedAccept);
+    assert.equal(failedAccept.persisted, false);
+    assert.equal(failedAccept.record.preferences.advertising, false);
+    const acceptOutcome = resolveConsentSaveOutcome(failedAccept, true);
+    assert.equal(acceptOutcome.shouldCloseBanner, false);
+    assert.equal(acceptOutcome.displayedStatus, null);
+    assert.equal(acceptOutcome.advertisingEnabled, false);
+    assert.ok(acceptOutcome.storageErrorMessage);
+    assert.match(acceptOutcome.storageErrorMessage!, /permanece desativado/i);
+
+    // Quando o armazenamento funciona, o banner fecha normalmente sem erro
+    env.controls.failLocalStorageSetItem = false;
+    const validAccept = setCookieConsent("accepted");
+    const okOutcome = resolveConsentSaveOutcome(validAccept, true);
+    assert.equal(okOutcome.shouldCloseBanner, true);
+    assert.equal(okOutcome.displayedStatus, "accepted");
+    assert.equal(okOutcome.advertisingEnabled, true);
+    assert.equal(okOutcome.storageErrorMessage, null);
+
+    // Verificação estática do componente CookieConsentBanner.tsx
+    const bannerSource = fs.readFileSync(
+      path.join(process.cwd(), "src/components/CookieConsentBanner.tsx"),
+      "utf8"
+    );
+    assert.equal(bannerSource.includes("resolveConsentSaveOutcome"), true);
+    assert.equal(bannerSource.includes('role="alert"'), true);
+    assert.equal(bannerSource.includes("Fechar aviso e continuar navegando"), true);
+  } finally {
+    env.cleanup();
+  }
+});
+
 test("[pixel] eventos Lead e WhatsAppClick distinguem origens sem transmitir dados pessoais", () => {
   const env = setupMockBrowser();
   try {
     const accepted = setCookieConsent("accepted");
-    assert.equal(syncMetaPixelConsent(accepted), true);
+    assert.ok(accepted);
+    assert.equal(syncMetaPixelConsent(accepted.record), true);
 
-    // Simulação do fluxo de formulário: somente 201 dispara Lead
     const simulatedResponses: Array<{ ok: boolean; status: number; form: "mei_360" | "fale_conosco" }> = [
       { ok: false, status: 400, form: "mei_360" },
       { ok: false, status: 502, form: "fale_conosco" },
@@ -374,7 +672,6 @@ test("[pixel] eventos Lead e WhatsAppClick distinguem origens sem transmitir dad
       placement: "plans_card",
     });
 
-    // Garante que nenhuma chave de dado pessoal exista em qualquer payload da fila
     const serialized = JSON.stringify(queue).toLowerCase();
     for (const forbidden of ["email", "phone", "whatsapp_number", "cnpj", "cpf", "mensagem", "nome"]) {
       assert.equal(serialized.includes(forbidden), false);
@@ -388,7 +685,8 @@ test("[pixel] WhatsAppClick nunca lança exceção mesmo se fbq falhar", () => {
   const env = setupMockBrowser();
   try {
     const accepted = setCookieConsent("accepted");
-    assert.equal(syncMetaPixelConsent(accepted), true);
+    assert.ok(accepted);
+    assert.equal(syncMetaPixelConsent(accepted.record), true);
 
     env.mockWindow.fbq = () => {
       throw new Error("Simulated external script failure");
@@ -416,11 +714,9 @@ test("[estático] ausência de noscript de bypass e disparo de Lead condicionado
     "utf8"
   );
 
-  // Nenhum <noscript> ou pixel hardcoded no HTML SSR
   assert.equal(rootFile.toLowerCase().includes("<noscript"), false);
   assert.equal(rootFile.includes("facebook.com/tr"), false);
 
-  // Disparo de Lead condicionado a status === 201 nos dois formulários
   assert.match(
     mei360File,
     /if \(result && result\.ok === true && result\.status === 201\) \{\s*trackMetaLead\("mei_360"\);/
@@ -430,6 +726,5 @@ test("[estático] ausência de noscript de bypass e disparo de Lead condicionado
     /if \(result && result\.ok === true && result\.gravado === true && result\.status === 201\) \{\s*trackMetaLead\("fale_conosco"\);/
   );
 
-  // Política de Privacidade atualizada informando Meta Pixel
   assert.equal(policyFile.includes("Meta Pixel"), true);
 });

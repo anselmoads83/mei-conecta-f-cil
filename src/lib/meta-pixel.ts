@@ -101,6 +101,13 @@ function canDispatchEvent(): boolean {
   if (!pixelInitialized || !advertisingConsentActive) return false;
   if (!hasAdvertisingConsent(getCookieConsent())) {
     advertisingConsentActive = false;
+    if (typeof window.fbq === "function") {
+      try {
+        window.fbq("consent", "revoke");
+      } catch {
+        // Ignora falha silenciosa de script externo
+      }
+    }
     return false;
   }
   return typeof window.fbq === "function";

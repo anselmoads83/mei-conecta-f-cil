@@ -13,6 +13,20 @@ export interface CookieConsentRecord {
   updatedAt: string;
 }
 
+export interface CookieConsentSaveResult {
+  record: CookieConsentRecord;
+  persisted: boolean;
+  revocationPersisted: boolean;
+}
+
+export interface ConsentBannerActionOutcome {
+  shouldCloseBanner: boolean;
+  displayedStatus: CookieConsentStatus | null;
+  analyticsEnabled: boolean;
+  advertisingEnabled: boolean;
+  storageErrorMessage: string | null;
+}
+
 export type CookieConsentInput =
   | "accepted"
   | "rejected"
@@ -22,9 +36,15 @@ export type CookieConsentInput =
     };
 
 export const CONSENT_STORAGE_KEY = "ad_cookie_consent";
+export const CONSENT_REVOKED_STORAGE_KEY = "ad_cookie_consent_revoked";
+export const CONSENT_REVOKED_COOKIE_NAME = "ad_cookie_consent_revoked";
 export const CONSENT_VERSION = "2.0.0";
 export const OPEN_PREFERENCES_EVENT = "ad_open_cookie_preferences";
 export const CONSENT_CHANGED_EVENT = "ad_cookie_consent_changed";
+
+// Estado efetivo da sessão atual — usado em conjunto com remoção de storage,
+// marcador de revogação e verificação fail-closed de escrita em recarregamentos.
+let inMemoryEffectiveConsent: CookieConsentRecord | null = null;
 
 function isValidPreferences(value: unknown): value is CookieConsentPreferences {
   if (!value || typeof value !== "object") return false;
@@ -36,15 +56,134 @@ function isValidPreferences(value: unknown): value is CookieConsentPreferences {
   );
 }
 
+function hasRevocationCookie(): boolean {
+  if (typeof document === "undefined" || typeof document.cookie !== "string") {
+    return false;
+  }
+  try {
+    return document.cookie
+      .split(";")
+      .some((part) => part.trim() === `${CONSENT_REVOKED_COOKIE_NAME}=1`);
+  } catch {
+    return false;
+  }
+}
+
+function setRevocationCookie(): boolean {
+  if (typeof document === "undefined") return false;
+  try {
+    const isHttps =
+      typeof window !== "undefined" && window.location?.protocol === "https:";
+    const secureAttr = isHttps ? "; Secure" : "";
+    document.cookie = `${CONSENT_REVOKED_COOKIE_NAME}=1; path=/; max-age=31536000; SameSite=Lax${secureAttr}`;
+    return hasRevocationCookie();
+  } catch {
+    return false;
+  }
+}
+
+function clearRevocationCookie(): void {
+  if (typeof document === "undefined") return;
+  try {
+    const isHttps =
+      typeof window !== "undefined" && window.location?.protocol === "https:";
+    const secureAttr = isHttps ? "; Secure" : "";
+    document.cookie = `${CONSENT_REVOKED_COOKIE_NAME}=; path=/; max-age=0; SameSite=Lax${secureAttr}`;
+  } catch {
+    // Falha silenciosa segura
+  }
+}
+
+function hasSessionRevocationMarker(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return window.sessionStorage?.getItem(CONSENT_REVOKED_STORAGE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function setSessionRevocationMarker(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    window.sessionStorage?.setItem(CONSENT_REVOKED_STORAGE_KEY, "1");
+    return window.sessionStorage?.getItem(CONSENT_REVOKED_STORAGE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function clearSessionRevocationMarker(): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.sessionStorage?.removeItem(CONSENT_REVOKED_STORAGE_KEY);
+  } catch {
+    // Falha silenciosa segura
+  }
+}
+
+function hasPersistedRevocationMarker(): boolean {
+  return hasRevocationCookie() || hasSessionRevocationMarker();
+}
+
+function tryRemoveStoredConsent(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    window.localStorage.removeItem(CONSENT_STORAGE_KEY);
+    return window.localStorage.getItem(CONSENT_STORAGE_KEY) === null;
+  } catch {
+    return false;
+  }
+}
+
 /**
- * Lê de forma segura a preferência de cookies gravada no localStorage.
- * Retorna null em SSR, em caso de bloqueio de storage ou se a versão salva
- * for anterior à CONSENT_VERSION atual (renovação obrigatória do consentimento).
+ * Verifica se o localStorage aceita escrita na chave de consentimento (sem consumir cota extra).
+ * Caso não aceite, não é possível garantir a persistência de uma revogação futura e qualquer
+ * aceite publicitário antigo deve ser tratado como não confiável (fail-closed).
+ */
+function canPersistConsentValue(rawValue: string): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    window.localStorage.setItem(CONSENT_STORAGE_KEY, rawValue);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function dispatchConsentChanged(record: CookieConsentRecord): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.dispatchEvent(
+      new CustomEvent(CONSENT_CHANGED_EVENT, { detail: record })
+    );
+  } catch {
+    // Evita que falhas de despacho de evento prejudiquem a navegação
+  }
+}
+
+/**
+ * Lê de forma segura a preferência efetiva de cookies.
+ * Fail-closed:
+ * - Retorna null em SSR ou se a versão salva for anterior à CONSENT_VERSION.
+ * - Se houver marcador de revogação (cookie/sessionStorage), invalida qualquer aceite antigo.
+ * - Se o registro salvo conceder publicidade, valida se o localStorage permanece gravável;
+ *   caso contrário, trata o aceite antigo como não confiável e exige nova autorização explícita.
  */
 export function getCookieConsent(): CookieConsentRecord | null {
   if (typeof window === "undefined") {
     return null;
   }
+
+  if (inMemoryEffectiveConsent !== null) {
+    return inMemoryEffectiveConsent;
+  }
+
+  if (hasPersistedRevocationMarker()) {
+    tryRemoveStoredConsent();
+    return null;
+  }
+
   try {
     const raw = window.localStorage.getItem(CONSENT_STORAGE_KEY);
     if (!raw) return null;
@@ -58,7 +197,11 @@ export function getCookieConsent(): CookieConsentRecord | null {
       isValidPreferences(parsed.preferences) &&
       typeof parsed.updatedAt === "string"
     ) {
-      return parsed as unknown as CookieConsentRecord;
+      const record = parsed as unknown as CookieConsentRecord;
+      if (record.preferences.advertising && !canPersistConsentValue(raw)) {
+        return null;
+      }
+      return record;
     }
     return null;
   } catch {
@@ -97,10 +240,15 @@ export function hasAnalyticsConsent(
 
 /**
  * Grava a escolha do visitante (total, recusa ou granular por finalidade) com timestamp e versão.
+ * Em caso de falha no localStorage.setItem:
+ * - Aplica estado efetivo fail-closed (publicidade desativada).
+ * - Tenta remover o aceite antigo do localStorage e grava marcadores de revogação (cookie/sessionStorage).
+ * - Dispara CONSENT_CHANGED_EVENT para sincronizar imediatamente o Meta Pixel.
+ * - Retorna `persisted: false` para que a UI comunique a falha sem confirmação falsa.
  */
 export function setCookieConsent(
   input: CookieConsentInput
-): CookieConsentRecord | null {
+): CookieConsentSaveResult | null {
   if (typeof window === "undefined") {
     return null;
   }
@@ -127,22 +275,84 @@ export function setCookieConsent(
     }
   }
 
-  const record: CookieConsentRecord = {
+  const updatedAt = new Date().toISOString();
+  const desiredRecord: CookieConsentRecord = {
     status,
     preferences,
     version: CONSENT_VERSION,
-    updatedAt: new Date().toISOString(),
+    updatedAt,
   };
 
   try {
-    window.localStorage.setItem(CONSENT_STORAGE_KEY, JSON.stringify(record));
-    window.dispatchEvent(
-      new CustomEvent(CONSENT_CHANGED_EVENT, { detail: record })
+    window.localStorage.setItem(
+      CONSENT_STORAGE_KEY,
+      JSON.stringify(desiredRecord)
     );
-    return record;
+    clearRevocationCookie();
+    clearSessionRevocationMarker();
+    inMemoryEffectiveConsent = desiredRecord;
+    dispatchConsentChanged(desiredRecord);
+    return {
+      record: desiredRecord,
+      persisted: true,
+      revocationPersisted: true,
+    };
   } catch {
-    return null;
+    // Fail-closed: bloqueia opcionais/publicidade, tenta invalidar aceite anterior
+    // e sincroniza imediatamente o Meta Pixel mesmo sem persistência em localStorage.
+    const effectiveRecord: CookieConsentRecord = {
+      status: "rejected",
+      preferences: {
+        necessary: true,
+        analytics: false,
+        advertising: false,
+      },
+      version: CONSENT_VERSION,
+      updatedAt,
+    };
+
+    const removedStale = tryRemoveStoredConsent();
+    const cookiePersisted = setRevocationCookie();
+    const sessionPersisted = setSessionRevocationMarker();
+
+    inMemoryEffectiveConsent = effectiveRecord;
+    dispatchConsentChanged(effectiveRecord);
+
+    return {
+      record: effectiveRecord,
+      persisted: false,
+      revocationPersisted: removedStale || cookiePersisted || sessionPersisted,
+    };
   }
+}
+
+/**
+ * Resolve o estado visual do banner de cookies a partir do resultado da gravação,
+ * garantindo ausência de confirmação falsa quando o armazenamento falha.
+ */
+export function resolveConsentSaveOutcome(
+  saveResult: CookieConsentSaveResult | null,
+  intendedAdvertising: boolean
+): ConsentBannerActionOutcome {
+  if (saveResult && saveResult.persisted) {
+    return {
+      shouldCloseBanner: true,
+      displayedStatus: saveResult.record.status,
+      analyticsEnabled: saveResult.record.preferences.analytics,
+      advertisingEnabled: saveResult.record.preferences.advertising,
+      storageErrorMessage: null,
+    };
+  }
+
+  return {
+    shouldCloseBanner: false,
+    displayedStatus: null,
+    analyticsEnabled: false,
+    advertisingEnabled: false,
+    storageErrorMessage: intendedAdvertising
+      ? "Não foi possível salvar suas preferências no armazenamento do navegador. Por segurança, o rastreamento de publicidade (Meta Pixel) permanece desativado. Você pode tentar novamente ou fechar este aviso."
+      : "Não foi possível salvar sua escolha no armazenamento do navegador, mas o rastreamento de publicidade (Meta Pixel) foi desativado e permanecerá bloqueado até uma nova autorização válida. Você pode tentar novamente ou fechar este aviso.",
+  };
 }
 
 /**
@@ -151,4 +361,11 @@ export function setCookieConsent(
 export function openCookiePreferencesModal(): void {
   if (typeof window === "undefined") return;
   window.dispatchEvent(new CustomEvent(OPEN_PREFERENCES_EVENT));
+}
+
+/**
+ * Utilitário exclusivo para isolamento de estado e simulação de recarregamento em testes.
+ */
+export function resetCookieConsentStateForTests(): void {
+  inMemoryEffectiveConsent = null;
 }

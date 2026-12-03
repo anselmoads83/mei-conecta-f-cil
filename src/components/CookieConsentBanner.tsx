@@ -1,9 +1,10 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { Link } from "@tanstack/react-router";
-import { Shield, SlidersHorizontal } from "lucide-react";
+import { AlertTriangle, Shield, SlidersHorizontal, X } from "lucide-react";
 import {
   getCookieConsent,
   setCookieConsent,
+  resolveConsentSaveOutcome,
   OPEN_PREFERENCES_EVENT,
   type CookieConsentStatus,
 } from "@/lib/cookie-consent";
@@ -14,6 +15,7 @@ export function CookieConsentBanner() {
   const [analyticsEnabled, setAnalyticsEnabled] = useState(false);
   const [advertisingEnabled, setAdvertisingEnabled] = useState(false);
   const [showPreferences, setShowPreferences] = useState(false);
+  const [storageError, setStorageError] = useState<string | null>(null);
   const [isMounted, setIsMounted] = useState(false);
   const bannerRef = useRef<HTMLDivElement | null>(null);
 
@@ -37,6 +39,7 @@ export function CookieConsentBanner() {
       setCurrentStatus(latest ? latest.status : null);
       setAnalyticsEnabled(latest ? latest.preferences.analytics : false);
       setAdvertisingEnabled(latest ? latest.preferences.advertising : false);
+      setStorageError(null);
       setShowPreferences(true);
       setIsVisible(true);
     };
@@ -47,33 +50,43 @@ export function CookieConsentBanner() {
     };
   }, []);
 
+  const applySaveOutcome = useCallback(
+    (result: ReturnType<typeof setCookieConsent>, intendedAdvertising: boolean) => {
+      const outcome = resolveConsentSaveOutcome(result, intendedAdvertising);
+      setCurrentStatus(outcome.displayedStatus);
+      setAnalyticsEnabled(outcome.analyticsEnabled);
+      setAdvertisingEnabled(outcome.advertisingEnabled);
+      setStorageError(outcome.storageErrorMessage);
+      if (outcome.shouldCloseBanner) {
+        setShowPreferences(false);
+        setIsVisible(false);
+      }
+    },
+    []
+  );
+
   const handleAcceptAll = useCallback(() => {
-    const saved = setCookieConsent("accepted");
-    setCurrentStatus(saved?.status ?? "accepted");
-    setAnalyticsEnabled(true);
-    setAdvertisingEnabled(true);
-    setShowPreferences(false);
-    setIsVisible(false);
-  }, []);
+    const result = setCookieConsent("accepted");
+    applySaveOutcome(result, true);
+  }, [applySaveOutcome]);
 
   const handleRejectOptional = useCallback(() => {
-    const saved = setCookieConsent("rejected");
-    setCurrentStatus(saved?.status ?? "rejected");
-    setAnalyticsEnabled(false);
-    setAdvertisingEnabled(false);
-    setShowPreferences(false);
-    setIsVisible(false);
-  }, []);
+    const result = setCookieConsent("rejected");
+    applySaveOutcome(result, false);
+  }, [applySaveOutcome]);
 
   const handleSavePreferences = useCallback(() => {
-    const saved = setCookieConsent({
+    const result = setCookieConsent({
       analytics: analyticsEnabled,
       advertising: advertisingEnabled,
     });
-    setCurrentStatus(saved?.status ?? "custom");
+    applySaveOutcome(result, advertisingEnabled);
+  }, [analyticsEnabled, advertisingEnabled, applySaveOutcome]);
+
+  const handleDismissOnError = useCallback(() => {
     setShowPreferences(false);
     setIsVisible(false);
-  }, [analyticsEnabled, advertisingEnabled]);
+  }, []);
 
   // Não renderiza nada durante o SSR
   if (!isMounted || !isVisible) {
@@ -109,7 +122,7 @@ export function CookieConsentBanner() {
             <h2 className="text-base sm:text-lg font-bold text-white tracking-tight leading-snug">
               Privacidade e Cookies
             </h2>
-            {currentStatus && (
+            {currentStatus && !storageError && (
               <span className="text-[10px] uppercase tracking-wider font-semibold px-2 py-0.5 rounded-full bg-white/10 text-white/80">
                 {statusBadgeLabel}
               </span>
@@ -131,6 +144,30 @@ export function CookieConsentBanner() {
             </Link>
             .
           </p>
+
+          {/* Aviso claro em caso de falha de persistência no armazenamento */}
+          {storageError && (
+            <div
+              role="alert"
+              className="mt-3 rounded-xl border border-amber-400/40 bg-amber-500/10 p-3 text-xs text-amber-100 leading-relaxed flex items-start gap-2.5"
+            >
+              <AlertTriangle
+                className="w-4 h-4 text-amber-300 flex-shrink-0 mt-0.5"
+                aria-hidden="true"
+              />
+              <div className="flex-1 min-w-0">
+                <p>{storageError}</p>
+                <button
+                  type="button"
+                  onClick={handleDismissOnError}
+                  className="mt-2 inline-flex items-center gap-1 text-[11px] font-semibold text-white/90 underline underline-offset-2 hover:text-[#CBFF1F] cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#CBFF1F] rounded-sm"
+                >
+                  <X className="w-3 h-3" aria-hidden="true" />
+                  <span>Fechar aviso e continuar navegando</span>
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Painel Granular de Preferências */}
           {showPreferences && (
