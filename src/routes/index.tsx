@@ -1,5 +1,6 @@
 import { StructuredData } from "@/components/StructuredData";
 import { createHomeSchema, SITE_URL } from "@/lib/structured-data";
+import { trackWhatsAppClick } from "@/lib/meta-pixel";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useState, useEffect, useRef, useCallback } from "react";
 import {
@@ -279,6 +280,7 @@ function Header() {
               href="https://wa.me/5511915470723"
               target="_blank"
               rel="noopener noreferrer"
+              onClick={() => trackWhatsAppClick("header_desktop")}
               className="inline-flex items-center justify-center gap-2 rounded-full bg-[#CBFF1F] px-4 sm:px-5 py-2 sm:py-2.5 text-xs sm:text-sm font-semibold text-[#111111] shadow-[0_0_20px_-4px_rgba(203,255,31,0.5)] hover:shadow-[0_0_25px_rgba(203,255,31,0.7)] hover:bg-[#b8e818] transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#CBFF1F] focus-visible:ring-offset-2 focus-visible:ring-offset-black"
             >
               <svg viewBox="0 0 24 24" fill="currentColor" className="h-4 w-4 flex-shrink-0" aria-hidden="true">
@@ -331,7 +333,10 @@ function Header() {
               href="https://wa.me/5511915470723"
               target="_blank"
               rel="noopener noreferrer"
-              onClick={() => setMobileMenuOpen(false)}
+              onClick={() => {
+                trackWhatsAppClick("header_mobile");
+                setMobileMenuOpen(false);
+              }}
               className="w-full inline-flex items-center justify-center gap-2 rounded-full bg-[#CBFF1F] py-3 text-sm font-semibold text-[#111111] shadow-[0_0_20px_-4px_rgba(203,255,31,0.5)] hover:bg-[#b8e818] transition-all duration-200"
             >
               <svg viewBox="0 0 24 24" fill="currentColor" className="h-4 w-4 flex-shrink-0" aria-hidden="true">
@@ -897,6 +902,7 @@ function Services() {
             href={OFFICIAL_WHATSAPP_URL}
             target="_blank"
             rel="noopener noreferrer"
+            onClick={() => trackWhatsAppClick("services_cta")}
             className="inline-flex items-center gap-3 bg-[#CBFF1F] hover:bg-[#b8e818] text-[#111111] font-extrabold uppercase text-sm sm:text-base px-8 sm:px-10 py-4 sm:py-4.5 rounded-full shadow-[0_0_30px_rgba(203,255,31,0.45)] hover:shadow-[0_0_45px_rgba(203,255,31,0.65)] hover:scale-[1.02] active:scale-[0.98] transition-all duration-300 tracking-wide"
           >
             <svg viewBox="0 0 24 24" fill="currentColor" className="h-5 w-5 flex-shrink-0" aria-hidden="true">
@@ -1106,6 +1112,7 @@ function Plans() {
                   href={plan.waLink}
                   target="_blank"
                   rel="noopener noreferrer"
+                  onClick={() => trackWhatsAppClick("plans_card")}
                   className="w-full py-3.5 px-6 rounded-full bg-[#cbff1f] hover:bg-[#b8e818] text-[#000000] font-black text-sm sm:text-base tracking-wide flex items-center justify-center gap-2.5 transition-all duration-300 hover:scale-[1.02] active:scale-[0.98]"
                 >
                   <svg
@@ -1834,6 +1841,7 @@ function FinalCTA() {
             href={OFFICIAL_WHATSAPP_URL}
             target="_blank"
             rel="noopener noreferrer"
+            onClick={() => trackWhatsAppClick("final_cta")}
             className="inline-flex items-center gap-3 rounded-full bg-black hover:bg-[#1a1d1e] text-white text-[15px] sm:text-base font-semibold px-7 sm:px-8 py-3.5 sm:py-4 transition-all duration-200 hover:scale-[1.02] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black focus-visible:ring-offset-2 focus-visible:ring-offset-[#CBFF1F] shadow-lg"
           >
             <svg
@@ -1912,6 +1920,7 @@ function Footer() {
                 href={contactWhatsApp}
                 target="_blank"
                 rel="noopener noreferrer"
+                onClick={() => trackWhatsAppClick("footer_contact")}
                 className="group flex items-center gap-3 xl:gap-3.5 transition-colors min-w-0"
               >
                 <div className="w-10 h-10 xl:w-11 xl:h-11 rounded-xl bg-transparent border border-white/10 flex items-center justify-center flex-shrink-0 group-hover:border-[#CBFF1F]/50 transition-colors">
@@ -2065,6 +2074,7 @@ function Footer() {
                 target="_blank"
                 rel="noopener noreferrer"
                 aria-label="WhatsApp"
+                onClick={() => trackWhatsAppClick("footer_social")}
                 className="group block rounded-[14px] overflow-hidden transition-transform duration-200 ease-out hover:scale-[1.08] active:scale-95 will-change-transform"
               >
                 <div className="w-10 h-10 sm:w-11 sm:h-11 xl:w-12 xl:h-12 rounded-[14px] bg-[#25D366] flex items-center justify-center shadow-md">
@@ -2160,6 +2170,7 @@ function FloatingWhatsApp() {
       target="_blank"
       rel="noopener noreferrer"
       aria-label="Fale com o especialista pelo WhatsApp"
+      onClick={() => trackWhatsAppClick("floating_button")}
       className="group fixed bottom-5 right-4 sm:bottom-6 sm:right-6 z-50 flex items-center gap-3 select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#25D366] focus-visible:ring-offset-2 rounded-full"
     >
       <span className="hidden xl:inline-flex items-center bg-white text-[#111111] text-sm font-semibold px-4 py-2.5 rounded-full border border-[#e5e7eb] shadow-lg transition-all duration-200 group-hover:shadow-xl group-hover:scale-[1.02]">
