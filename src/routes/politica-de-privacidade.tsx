@@ -118,7 +118,7 @@ function PoliticaPrivacidadePage() {
         {/* Data de Atualização */}
         <div className="flex items-center gap-2 text-xs sm:text-sm text-white/70 mb-10 sm:mb-12">
           <Calendar className="w-4 h-4 text-[#CBFF1F]" aria-hidden="true" />
-          <span>Última atualização: 01 de novembro de 2026</span>
+          <span>Última atualização: 03 de dezembro de 2026</span>
         </div>
 
         {/* ----------------- DOIS BLOCOS DE NAVEGAÇÃO / CARTÕES ----------------- */}
@@ -261,13 +261,27 @@ function PoliticaPrivacidadePage() {
                 </p>
                 <p className="text-black">
                   Os cookies estritamente necessários poderão ser utilizados para assegurar funcionalidades
-                  essenciais do site. Já os cookies opcionais de análise e publicidade, quando utilizados e sujeitos
-                  a consentimento, somente serão ativados após a autorização do visitante.
+                  essenciais do site. Já os cookies opcionais são divididos de forma independente nas categorias de{" "}
+                  <strong>análise</strong> e <strong>publicidade</strong>, e somente serão ativados após a autorização
+                  específica do visitante.
                 </p>
                 <p className="text-black">
-                  O visitante poderá aceitar ou rejeitar os cookies opcionais, sem prejuízo do acesso às
-                  funcionalidades essenciais do site, e modificar suas preferências posteriormente por meio do
-                  recurso disponibilizado na página.
+                  Para a finalidade de <strong>publicidade</strong>, o site utiliza o <strong>Meta Pixel</strong>{" "}
+                  (tecnologia fornecida pela Meta Platforms, Inc.), carregado exclusivamente mediante consentimento
+                  prévio do visitante. Quando autorizado, o Meta Pixel mensura eventos técnicos genéricos de navegação
+                  (visualizações de páginas, cliques em links de contato via WhatsApp e conclusões bem-sucedidas dos
+                  formulários MEI 360° e Fale Conosco) para avaliar o desempenho de campanhas de divulgação.
+                </p>
+                <p className="text-black">
+                  Nenhum dado pessoal preenchido nos formulários (como nome, CNPJ, telefone, e-mail ou conteúdo das
+                  mensagens) é transmitido ao Meta Pixel. O site também não utiliza correspondência avançada automática
+                  nem API de Conversões.
+                </p>
+                <p className="text-black">
+                  O visitante poderá aceitar, personalizar por categoria ou rejeitar os cookies opcionais, sem prejuízo
+                  do acesso às funcionalidades essenciais do site. Em caso de recusa, o Meta Pixel não é carregado; em
+                  caso de revogação posterior, futuros disparos de eventos são imediatamente interrompidos. O visitante
+                  pode alterar ou revogar suas preferências a qualquer momento por meio do botão abaixo.
                 </p>
                 <p className="text-black">
                   A duração dos cookies poderá variar conforme sua finalidade e as configurações dos serviços
@@ -296,7 +310,9 @@ function PoliticaPrivacidadePage() {
                 <p className="text-black">
                   Os dados pessoais poderão ser tratados por fornecedores tecnológicos necessários ao funcionamento
                   do site, incluindo serviços de hospedagem, armazenamento e comunicação, respeitadas as disposições
-                  da LGPD.
+                  da LGPD. Exclusivamente quando houver consentimento específico para publicidade, eventos técnicos
+                  genéricos de navegação (sem dados pessoais dos formulários) também poderão ser processados pela Meta
+                  Platforms, Inc. por meio do Meta Pixel.
                 </p>
                 <p className="text-black">
                   São adotadas medidas técnicas e administrativas adequadas para reduzir os riscos de acesso não

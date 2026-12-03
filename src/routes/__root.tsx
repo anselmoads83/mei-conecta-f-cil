@@ -4,6 +4,7 @@ import {
   Link,
   createRootRouteWithContext,
   useRouter,
+  useRouterState,
   HeadContent,
   Scripts,
 } from "@tanstack/react-router";
@@ -11,6 +12,12 @@ import { useEffect, type ReactNode } from "react";
 
 import appCss from "../styles.css?url";
 import { reportLovableError } from "../lib/lovable-error-reporting";
+import {
+  CONSENT_CHANGED_EVENT,
+  getCookieConsent,
+  type CookieConsentRecord,
+} from "../lib/cookie-consent";
+import { syncMetaPixelConsent, trackMetaPageView } from "../lib/meta-pixel";
 import { CookieConsentBanner } from "../components/CookieConsentBanner";
 
 function NotFoundComponent() {
@@ -121,6 +128,30 @@ function RootShell({ children }: { children: ReactNode }) {
 
 function RootComponent() {
   const { queryClient } = Route.useRouteContext();
+  const currentPath = useRouterState({
+    select: (state) => state.location.pathname,
+  });
+
+  useEffect(() => {
+    const applyConsentAndTrack = (record: CookieConsentRecord | null) => {
+      const allowed = syncMetaPixelConsent(record);
+      if (allowed) {
+        trackMetaPageView(currentPath);
+      }
+    };
+
+    applyConsentAndTrack(getCookieConsent());
+
+    const handleConsentChanged = (event: Event) => {
+      const customEvent = event as CustomEvent<CookieConsentRecord>;
+      applyConsentAndTrack(customEvent.detail ?? getCookieConsent());
+    };
+
+    window.addEventListener(CONSENT_CHANGED_EVENT, handleConsentChanged);
+    return () => {
+      window.removeEventListener(CONSENT_CHANGED_EVENT, handleConsentChanged);
+    };
+  }, [currentPath]);
 
   return (
     <QueryClientProvider client={queryClient}>

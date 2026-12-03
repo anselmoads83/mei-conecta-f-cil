@@ -4,6 +4,7 @@ import { X, CheckCircle2, Info, ArrowRight, Lock } from "lucide-react";
 import logoMei360 from "@/assets/images/logo-mei-360.png";
 import { submitMei360Lead } from "@/lib/api/leads.functions";
 import { formatCnpj, validateCnpj } from "@/lib/cnpj";
+import { trackMetaLead, trackWhatsAppClick } from "@/lib/meta-pixel";
 import { Checkbox } from "@/components/ui/checkbox";
 
 interface Mei360ModalProps {
@@ -208,6 +209,7 @@ export function Mei360Modal({ isOpen, onClose, origem }: Mei360ModalProps) {
       });
 
       if (result && result.ok === true && result.status === 201) {
+        trackMetaLead("mei_360");
         setSubmissionStatus("success");
         setSubmissionNotice(
           "Solicitação recebida com sucesso! Nossa equipe entrará em contato pelo seu WhatsApp com a avaliação do seu MEI 360°."
@@ -382,6 +384,7 @@ export function Mei360Modal({ isOpen, onClose, origem }: Mei360ModalProps) {
                         href="https://wa.me/5511915470723"
                         target="_blank"
                         rel="noopener noreferrer"
+                        onClick={() => trackWhatsAppClick("mei360_fallback")}
                         className="inline-flex items-center gap-1.5 mt-2 text-xs font-bold text-black bg-[#CBFF1F] px-3 py-1.5 rounded-full hover:brightness-105"
                       >
                         Chamar no WhatsApp <ArrowRight className="w-3.5 h-3.5" />

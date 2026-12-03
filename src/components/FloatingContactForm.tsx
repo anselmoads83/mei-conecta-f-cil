@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useCallback, type FormEvent } from "react";
 import { User, Phone, Mail, MessageSquare, Send, X, AlertCircle, Info } from "lucide-react";
 import { submitContactLead } from "@/lib/api/leads.functions";
+import { trackMetaLead, trackWhatsAppClick } from "@/lib/meta-pixel";
 
 interface FormData {
   name: string;
@@ -203,6 +204,7 @@ export function FloatingContactForm() {
       });
 
       if (result && result.ok === true && result.gravado === true && result.status === 201) {
+        trackMetaLead("fale_conosco");
         setSubmissionStatus("success");
         setSubmissionNotice(
           "Recebemos seus dados e sua mensagem com segurança. Nossa equipe entrará em contato em breve!"
@@ -329,6 +331,7 @@ export function FloatingContactForm() {
                         href="https://wa.me/5511915470723"
                         target="_blank"
                         rel="noopener noreferrer"
+                        onClick={() => trackWhatsAppClick("contact_form_fallback")}
                         className="inline-flex items-center gap-1.5 font-bold text-emerald-700 underline mt-2 hover:text-emerald-800"
                       >
                         Falar agora pelo WhatsApp →
