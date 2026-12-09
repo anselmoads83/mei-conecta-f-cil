@@ -1815,6 +1815,21 @@ function FAQ() {
 
 /* ------------------------------- Final CTA ------------------------------- */
 
+const MEI_ACTIVITIES = [
+  "salão de cabeleireiro",
+  "barbearia",
+  "estúdio fotográfico",
+  "oficina mecânica",
+  "serviços elétricos",
+  "serviços hidráulicos",
+  "serviços de pintura",
+  "ateliê de costura",
+  "assistência técnica",
+  "serviços de manicure e pedicure",
+] as const;
+
+const MEI_ACTIVITY_INTERVAL_MS = 2000;
+
 function FinalCTA() {
   const benefits = [
     "Contabilidade Especializada",
@@ -1822,13 +1837,81 @@ function FinalCTA() {
     "Para MEIs de todo o Brasil",
   ];
 
+  const [rotation, setRotation] = useState<{
+    currentIndex: number;
+    previousIndex: number | null;
+    tick: number;
+  }>({
+    currentIndex: 0,
+    previousIndex: null,
+    tick: 0,
+  });
+  const [prefersReducedMotion, setPrefersReducedMotion] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+
+    const mediaQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const syncReducedMotion = () => setPrefersReducedMotion(mediaQuery.matches);
+    syncReducedMotion();
+
+    if (typeof mediaQuery.addEventListener === "function") {
+      mediaQuery.addEventListener("change", syncReducedMotion);
+      return () => mediaQuery.removeEventListener("change", syncReducedMotion);
+    }
+    mediaQuery.addListener(syncReducedMotion);
+    return () => mediaQuery.removeListener(syncReducedMotion);
+  }, []);
+
+  useEffect(() => {
+    if (prefersReducedMotion) return;
+
+    const timer = window.setInterval(() => {
+      setRotation((prev) => ({
+        currentIndex: (prev.currentIndex + 1) % MEI_ACTIVITIES.length,
+        previousIndex: prev.currentIndex,
+        tick: prev.tick + 1,
+      }));
+    }, MEI_ACTIVITY_INTERVAL_MS);
+
+    return () => window.clearInterval(timer);
+  }, [prefersReducedMotion]);
+
   return (
     <section className="py-20 sm:py-24 md:py-28 lg:py-32 bg-[#CBFF1F] relative">
       <div className="container-x relative text-center max-w-4xl mx-auto px-4 sm:px-6 lg:px-8">
         <h2 className="text-[26px] sm:text-4xl md:text-5xl lg:text-[54px] font-bold tracking-tight leading-[1.15] text-black max-w-4xl mx-auto">
-          Você cuida do seu negócio.<br className="hidden sm:inline" />
-          {" "}Nós cuidamos da<br className="hidden md:inline" />
-          {" "}contabilidade do seu MEI.
+          <span className="block">Você cuida do seu negócio.</span>
+
+          <span
+            data-testid="mei-activity-badge"
+            className="relative mx-auto my-4 sm:my-5 flex h-[60px] w-[240px] sm:w-[264px] max-w-full items-center justify-center overflow-hidden rounded-lg bg-[#000000] px-4 shadow-md"
+            aria-live="off"
+          >
+            {!prefersReducedMotion && rotation.previousIndex !== null && (
+              <span
+                key={`exit-${rotation.tick}`}
+                aria-hidden="true"
+                className="mei-activity-exit absolute inset-0 flex items-center justify-center px-3 text-center text-[17px] font-semibold leading-[1.22] tracking-normal text-white"
+              >
+                {MEI_ACTIVITIES[rotation.previousIndex]}
+              </span>
+            )}
+            <span
+              key={prefersReducedMotion ? "static-activity" : `enter-${rotation.tick}`}
+              className={`${
+                !prefersReducedMotion && rotation.tick > 0 ? "mei-activity-enter" : ""
+              } absolute inset-0 flex items-center justify-center px-3 text-center text-[17px] font-semibold leading-[1.22] tracking-normal text-white`}
+            >
+              {MEI_ACTIVITIES[rotation.currentIndex]}
+            </span>
+          </span>
+
+          <span className="block">
+            Nós cuidamos da
+            <br />
+            contabilidade do seu MEI.
+          </span>
         </h2>
 
         <p className="mt-6 sm:mt-7 text-base sm:text-lg md:text-[18px] text-black font-normal leading-relaxed max-w-3xl mx-auto">
