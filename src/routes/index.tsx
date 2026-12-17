@@ -72,6 +72,7 @@ import {
 import { FloatingContactForm } from "@/components/FloatingContactForm";
 import { FloatingMobileMenu } from "@/components/FloatingMobileMenu";
 import { Mei360AutoPopup } from "@/components/Mei360AutoPopup";
+import { DasMeiCalculator } from "@/components/DasMeiCalculator";
 
 // Número WhatsApp: (11) 98330-2016
 const WHATSAPP_NUMBER = "5511983302016";
@@ -206,6 +207,8 @@ function LandingPage() {
         <SuccessCases />
         <SectionDivider />
         <Testimonials />
+        <SectionDivider />
+        <DasMeiCalculator />
         <SectionDivider />
         <FAQ />
         <SectionDivider />
