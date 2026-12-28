@@ -6,8 +6,8 @@ import {
   DAS_TAX_ITEMS,
   DEFAULT_DAS_ACTIVITY,
   DEFAULT_TRUCKER_MODALITY,
-  getAvailableDasYears,
-  getLatestDasYear,
+  getBrazilDateParts,
+  resolveDasYearPolicy,
   TRUCKER_MODALITIES,
   type DasActivityId,
   type DasTaxInfo,
@@ -122,10 +122,19 @@ function TaxInfoPopover({ item }: { item: DasTaxInfo }) {
 }
 
 export function DasMeiCalculator() {
-  const availableYears = useMemo(() => getAvailableDasYears(), []);
-  const latestYear = useMemo(() => getLatestDasYear().year, []);
+  const yearPolicy = useMemo(() => {
+    const { year, isoDate } = getBrazilDateParts();
+    return resolveDasYearPolicy({
+      referenceYear: year,
+      referenceDateIso: isoDate,
+    });
+  }, []);
 
-  const [selectedYear, setSelectedYear] = useState<number>(latestYear);
+  const availableYears = yearPolicy.visibleYears;
+
+  const [selectedYear, setSelectedYear] = useState<number | null>(
+    yearPolicy.defaultYear,
+  );
   const [selectedActivity, setSelectedActivity] =
     useState<DasActivityId>(DEFAULT_DAS_ACTIVITY);
   const [selectedModality, setSelectedModality] = useState<TruckerModalityId>(
@@ -134,23 +143,22 @@ export function DasMeiCalculator() {
 
   const isTrucker = selectedActivity === "mei_caminhoneiro";
 
-  const result = useMemo(
-    () =>
-      calculateDasMei({
-        year: selectedYear,
-        activity: selectedActivity,
-        truckerModality: isTrucker ? selectedModality : undefined,
-      }),
-    [selectedYear, selectedActivity, isTrucker, selectedModality],
-  );
+  const result = useMemo(() => {
+    if (selectedYear === null) return null;
+    return calculateDasMei({
+      year: selectedYear,
+      activity: selectedActivity,
+      truckerModality: isTrucker ? selectedModality : undefined,
+    });
+  }, [selectedYear, selectedActivity, isTrucker, selectedModality]);
 
   const breakdownRows = useMemo(
     () => [
-      { info: DAS_TAX_ITEMS[0], formatted: result.inssFormatted },
-      { info: DAS_TAX_ITEMS[1], formatted: result.icmsFormatted },
-      { info: DAS_TAX_ITEMS[2], formatted: result.issFormatted },
+      { info: DAS_TAX_ITEMS[0], formatted: result?.inssFormatted ?? "—" },
+      { info: DAS_TAX_ITEMS[1], formatted: result?.icmsFormatted ?? "—" },
+      { info: DAS_TAX_ITEMS[2], formatted: result?.issFormatted ?? "—" },
     ],
-    [result.inssFormatted, result.icmsFormatted, result.issFormatted],
+    [result],
   );
 
   const selectTriggerClassName =
@@ -204,15 +212,16 @@ export function DasMeiCalculator() {
                     Ano de referência
                   </label>
                   <Select
-                    value={String(selectedYear)}
+                    value={selectedYear !== null ? String(selectedYear) : undefined}
                     onValueChange={(value) => setSelectedYear(Number(value))}
+                    disabled={availableYears.length === 0}
                   >
                     <SelectTrigger
                       id="das-year-select"
                       aria-label="Ano de referência"
                       className={selectTriggerClassName}
                     >
-                      <SelectValue />
+                      <SelectValue placeholder="Nenhum exercício disponível" />
                     </SelectTrigger>
                     <SelectContent className={selectContentClassName}>
                       {availableYears.map((item) => (
@@ -226,6 +235,18 @@ export function DasMeiCalculator() {
                       ))}
                     </SelectContent>
                   </Select>
+
+                  {!yearPolicy.isCurrentYearAvailable && (
+                    <p
+                      role="status"
+                      data-testid="das-missing-year-notice"
+                      className="mt-2 rounded-lg border border-white/25 bg-white/5 px-3 py-2 text-xs text-white/90 leading-relaxed"
+                    >
+                      {yearPolicy.defaultYear !== null
+                        ? `Os parâmetros oficiais de ${yearPolicy.referenceYear} ainda não foram cadastrados. Exibindo o exercício oficial mais recente disponível (${yearPolicy.defaultYear}).`
+                        : `Os parâmetros oficiais de ${yearPolicy.referenceYear} ainda não foram cadastrados.`}
+                    </p>
+                  )}
                 </div>
 
                 {/* Field 2: Atividade econômica */}
@@ -241,6 +262,7 @@ export function DasMeiCalculator() {
                     onValueChange={(value) =>
                       setSelectedActivity(value as DasActivityId)
                     }
+                    disabled={result === null}
                   >
                     <SelectTrigger
                       id="das-activity-select"
@@ -277,6 +299,7 @@ export function DasMeiCalculator() {
                       onValueChange={(value) =>
                         setSelectedModality(value as TruckerModalityId)
                       }
+                      disabled={result === null}
                     >
                       <SelectTrigger
                         id="das-modality-select"
@@ -303,13 +326,25 @@ export function DasMeiCalculator() {
             </div>
 
             {/* Dynamic Minimum Wage Note */}
-            <p className="mt-7 pt-5 border-t border-white/20 text-sm text-white leading-relaxed text-left">
-              O cálculo considera o salário mínimo federal de{" "}
-              <span className="font-bold text-[#CBFF1F] whitespace-nowrap">
-                {result.minimumWageFormatted}
-              </span>{" "}
-              <span className="text-white">({result.year})</span>.
-            </p>
+            {result ? (
+              <p
+                data-testid="das-minimum-wage-note"
+                className="mt-7 pt-5 border-t border-white/20 text-sm text-white leading-relaxed text-left"
+              >
+                O cálculo considera o salário mínimo federal de{" "}
+                <span className="font-bold text-[#CBFF1F] whitespace-nowrap">
+                  {result.minimumWageFormatted}
+                </span>{" "}
+                <span className="text-white">({result.year})</span>.
+              </p>
+            ) : (
+              <p
+                data-testid="das-minimum-wage-note"
+                className="mt-7 pt-5 border-t border-white/20 text-sm text-white/80 leading-relaxed text-left"
+              >
+                Nenhum exercício oficial disponível na janela de consulta atual.
+              </p>
+            )}
           </div>
 
           {/* Right Panel — Resultado da simulação */}
@@ -329,7 +364,7 @@ export function DasMeiCalculator() {
                   aria-atomic="true"
                   className="mt-2 text-4xl sm:text-5xl font-extrabold text-[#CBFF1F] tracking-tight tabular-nums text-left leading-none"
                 >
-                  {result.totalFormatted}
+                  {result ? result.totalFormatted : "—"}
                 </div>
               </div>
             </div>

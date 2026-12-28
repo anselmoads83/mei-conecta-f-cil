@@ -18,6 +18,10 @@ export interface DasYearConfig {
   readonly issCents: number;
   readonly commonInssRateBp: number;
   readonly truckerInssRateBp: number;
+  /** Data oficial de publicação da norma no formato YYYY-MM-DD (opcional). */
+  readonly publishedDate?: string;
+  /** Referência normativa oficial do salário mínimo do exercício (opcional). */
+  readonly legalReference?: string;
 }
 
 export interface DasActivityOption {
@@ -60,9 +64,34 @@ export interface DasCalculationResult {
   readonly totalFormatted: string;
 }
 
+export interface DasYearPolicyOptions {
+  /** Ano civil vigente utilizado como referência da janela de cinco exercícios. */
+  readonly referenceYear: number;
+  /** Data civil de referência no formato YYYY-MM-DD para liberar exercício seguinte já decretado oficialmente. */
+  readonly referenceDateIso?: string;
+  /** Tabela completa de exercícios oficiais cadastrados. */
+  readonly years?: readonly DasYearConfig[];
+  /** Limite máximo de exercícios exibidos (padrão permanente: 5). */
+  readonly maxVisibleYears?: number;
+}
+
+export interface DasYearPolicyResolution {
+  readonly referenceYear: number;
+  readonly minWindowYear: number;
+  readonly visibleYears: readonly DasYearConfig[];
+  readonly defaultYear: number | null;
+  readonly isCurrentYearAvailable: boolean;
+  readonly missingCurrentYear: number | null;
+}
+
+/** Limite permanente de exercícios exibidos: ano vigente + 4 anteriores. */
+export const MAX_VISIBLE_DAS_YEARS = 5;
+
 /**
- * Tabela histórica anual do DAS MEI.
- * Novos anos (ex.: 2027+) devem ser acrescentados nesta lista preservando os anos anteriores.
+ * Tabela histórica anual oficial do DAS MEI.
+ * Novos exercícios devem ser acrescentados nesta lista preservando os exercícios anteriores.
+ * Exercícios mais antigos que a janela de 5 anos permanecem armazenados aqui e são ocultados
+ * automaticamente das opções pela política permanente de histórico.
  *
  * Referência 2026:
  * - Salário mínimo federal: R$ 1.621,00 (Decreto nº 12.797/2025)
@@ -70,6 +99,11 @@ export interface DasCalculationResult {
  * - INSS MEI caminhoneiro: 12% (1200 bps) — LC nº 123/2006, art. 18-F e Resolução CGSN nº 140/2018 (Anexo XI, Tabela B)
  * - ICMS fixo: R$ 1,00 (100 centavos)
  * - ISS fixo: R$ 5,00 (500 centavos)
+ *
+ * Referência 2027:
+ * - Salário mínimo federal: R$ 1.743,00, vigência a partir de 01/01/2027 (Decreto nº 13.219, de 23/12/2026)
+ * - INSS MEI comum: 5% = R$ 87,15 | INSS MEI caminhoneiro: 12% = R$ 209,16
+ * - ICMS fixo: R$ 1,00 (100 centavos) | ISS fixo: R$ 5,00 (500 centavos)
  */
 export const DAS_MEI_YEARS: readonly DasYearConfig[] = [
   {
@@ -79,6 +113,18 @@ export const DAS_MEI_YEARS: readonly DasYearConfig[] = [
     issCents: 500,
     commonInssRateBp: 500,
     truckerInssRateBp: 1200,
+    publishedDate: "2025-12-23",
+    legalReference: "Decreto nº 12.797/2025",
+  },
+  {
+    year: 2027,
+    minimumWageCents: 174300,
+    icmsCents: 100,
+    issCents: 500,
+    commonInssRateBp: 500,
+    truckerInssRateBp: 1200,
+    publishedDate: "2026-12-23",
+    legalReference: "Decreto nº 13.219/2026",
   },
 ];
 
@@ -143,11 +189,119 @@ export const DAS_TAX_ITEMS: readonly DasTaxInfo[] = [
 ];
 
 /**
- * Retorna os anos disponíveis ordenados do mais recente para o mais antigo.
+ * Obtém o ano e a data civil (YYYY-MM-DD) no fuso oficial de Brasília (America/Sao_Paulo),
+ * garantindo consistência entre SSR (servidor) e hidratação no navegador.
+ */
+export function getBrazilDateParts(now: Date = new Date()): {
+  year: number;
+  isoDate: string;
+} {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/Sao_Paulo",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(now);
+
+  const yearStr = parts.find((p) => p.type === "year")?.value;
+  const monthStr = parts.find((p) => p.type === "month")?.value ?? "01";
+  const dayStr = parts.find((p) => p.type === "day")?.value ?? "01";
+  const year = yearStr ? Number(yearStr) : now.getUTCFullYear();
+
+  return {
+    year,
+    isoDate: `${String(year).padStart(4, "0")}-${monthStr}-${dayStr}`,
+  };
+}
+
+/**
+ * Resolve os exercícios visíveis e a seleção inicial segundo a política permanente
+ * de histórico de cinco exercícios (ano vigente + 4 anteriores):
+ *
+ * - Exibe no máximo `maxVisibleYears` (5) exercícios oficiais cadastrados.
+ * - Oculta automaticamente exercícios mais antigos que `referenceYear - (maxVisibleYears - 1)`.
+ * - Nunca fabrica nem estima valores para exercícios futuros não cadastrados.
+ * - Permite exibir o exercício imediatamente seguinte (`referenceYear + 1`) somente quando
+ *   já houver norma oficial publicada (`publishedDate <= referenceDateIso`), mantendo a
+ *   seleção inicial no ano vigente (`referenceYear`) até a virada oficial do ano.
+ * - Se o ano vigente ainda não estiver cadastrado, sinaliza explicitamente
+ *   (`isCurrentYearAvailable: false`, `missingCurrentYear: referenceYear`) e seleciona de
+ *   forma segura o exercício oficial mais recente disponível na janela (ou `null` se nenhum).
+ */
+export function resolveDasYearPolicy(
+  options: DasYearPolicyOptions,
+): DasYearPolicyResolution {
+  const {
+    referenceYear,
+    referenceDateIso,
+    years = DAS_MEI_YEARS,
+    maxVisibleYears = MAX_VISIBLE_DAS_YEARS,
+  } = options;
+
+  const limit = Math.max(1, Math.floor(maxVisibleYears));
+  const minWindowYear = referenceYear - (limit - 1);
+
+  const uniqueByYear = new Map<number, DasYearConfig>();
+  for (const item of years) {
+    uniqueByYear.set(item.year, item);
+  }
+
+  const eligible = [...uniqueByYear.values()]
+    .filter((item) => {
+      if (item.year < minWindowYear) return false;
+      if (item.year <= referenceYear) return true;
+      if (
+        item.year === referenceYear + 1 &&
+        Boolean(referenceDateIso) &&
+        Boolean(item.publishedDate) &&
+        item.publishedDate! <= referenceDateIso!
+      ) {
+        return true;
+      }
+      return false;
+    })
+    .sort((a, b) => b.year - a.year)
+    .slice(0, limit);
+
+  const currentYearConfig = eligible.find((item) => item.year === referenceYear);
+  const isCurrentYearAvailable = Boolean(currentYearConfig);
+
+  let defaultYear: number | null = null;
+  if (currentYearConfig) {
+    defaultYear = currentYearConfig.year;
+  } else {
+    const latestPastOrCurrent = eligible.find((item) => item.year <= referenceYear);
+    defaultYear = latestPastOrCurrent?.year ?? eligible[0]?.year ?? null;
+  }
+
+  return {
+    referenceYear,
+    minWindowYear,
+    visibleYears: eligible,
+    defaultYear,
+    isCurrentYearAvailable,
+    missingCurrentYear: isCurrentYearAvailable ? null : referenceYear,
+  };
+}
+
+/**
+ * Retorna os anos cadastrados ordenados do mais recente para o mais antigo.
+ * Quando `referenceYear` é informado, aplica a política permanente de cinco exercícios.
  */
 export function getAvailableDasYears(
   years: readonly DasYearConfig[] = DAS_MEI_YEARS,
+  referenceYear?: number,
+  referenceDateIso?: string,
 ): DasYearConfig[] {
+  if (typeof referenceYear === "number") {
+    return [
+      ...resolveDasYearPolicy({
+        referenceYear,
+        referenceDateIso,
+        years,
+      }).visibleYears,
+    ];
+  }
   return [...years].sort((a, b) => b.year - a.year);
 }
 
